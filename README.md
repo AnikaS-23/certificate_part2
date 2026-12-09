@@ -51,6 +51,28 @@ cannot choose a department or HOD: the request is matched to the HOD assigned
 to the student's department, and submission is blocked if that mapping is
 missing or ambiguous.
 
+To register student accounts, create a private UTF-8 CSV with the columns
+`login_id,full_name,email,department,programme` and run:
+
+```powershell
+py scripts\import_students.py C:\private\students.csv
+```
+
+The database is updated by USN; a USN already assigned to a staff role is
+refused, and an email already assigned to a different account is rejected.
+Keep the CSV outside source control, and import the verified roster into each
+deployed database. A student's email must be confirmed before their account is
+imported, because OTPs are sent only to that registered address.
+For a demo database where a built-in seeded account has been given a student's
+mailbox, `--restore-demo-emails` restores the verified built-in examples before
+import; the importer checks the seeded IDs, roles, and names before changing
+those records. OTP requests are refused whenever a mailbox is still assigned
+to more than one account.
+Students must use OTP; the demo-login endpoint rejects student accounts. In
+demo mode it accepts only the explicitly seeded HOD, Principal, or Office
+demo IDs. Keep `CERTIFLOW_DEMO_MODE=false` for deployment and configure real,
+unique institutional emails for staff there.
+
 Students submit a reason separately from the certificate's purpose, with
 optional additional information and up to five supporting PDF, PNG, or JPEG
 files (10 MB per file). HOD, Principal, and Office reviewers can open authorized requests to see

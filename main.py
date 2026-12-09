@@ -43,6 +43,11 @@ print("GMAIL ADDRESS LOADED:", bool(GMAIL_ADDRESS))
 print("APP PASSWORD LOADED:", bool(GMAIL_APP_PASSWORD))
 logger = logging.getLogger(__name__)
 app = FastAPI(title="CertiFlow API", version="1.0.0")
+DEMO_LOGIN_IDS = {
+    "hod": "HOD-CS-101",
+    "principal": "PRINCIPAL-001",
+    "office": "OFFICE-001",
+}
 def send_otp_email(recipient: str, code: str):
     if DEMO_MODE:
         print(f"[DEMO MODE] OTP for {recipient}: {code}")
@@ -308,9 +313,6 @@ class OtpStart(BaseModel):
     login_id: str
     email: str
 class OtpVerify(BaseModel): login_id: str; code: str
-class StudentLogin(BaseModel):
-    login_id: str
-    dob: str
 class RequestIn(BaseModel):
     cert_type: Literal["bonafide", "internship"]
     purpose: str | None = Field(default=None, max_length=300)
@@ -395,6 +397,16 @@ def request_otp(payload: OtpStart):
     if TEST_MODE:
         recipient = entered_email
     else:
+        email_accounts = one(
+            "SELECT count(*) AS total FROM users WHERE lower(email)=?",
+            (registered_email,),
+        )["total"]
+        if email_accounts != 1:
+            raise HTTPException(
+                409,
+                "This registered email is assigned to multiple accounts. "
+                "Contact the administrator to correct the account records.",
+            )
         if entered_email != registered_email:
             raise HTTPException(
                 401,
@@ -450,32 +462,11 @@ def request_otp(payload: OtpStart):
     return response
 
 @app.post("/api/auth/student-login") #added by Anika
-def student_login(payload: StudentLogin):
-    user = one(
-        "SELECT * FROM users WHERE login_id=? AND dob=? AND role='student'",
-        (payload.login_id.strip().upper(), payload.dob)
+def student_login():
+    raise HTTPException(
+        410,
+        "Date-of-birth login has been retired. Use institutional email OTP.",
     )
-
-    if not user:
-        raise HTTPException(401, "Invalid USN or date of birth")
-
-    token = secrets.token_urlsafe(32)
-
-    with conn() as db:
-        db.execute(
-            """
-            INSERT INTO sessions(token, user_id, expires_at, login_email)
-            VALUES (?, ?, ?, ?)
-            """,
-            (
-                token,
-                user["id"],
-                time.time() + 8 * 3600,
-                user["email"]
-            )
-        )
-
-    return {"token": token, "user": public_user(user)}
 
 @app.post("/api/auth/verify-otp")
 def verify_otp(payload: OtpVerify):
@@ -492,10 +483,18 @@ def verify_otp(payload: OtpVerify):
 
 @app.post("/api/auth/demo-login")
 def demo_login(role: Literal["student", "hod", "principal", "office"]):
-    """Development-only shortcut for UI work before ERP credentials are connected."""
-    if not DEMO_MODE: raise HTTPException(403, "Demo login is disabled")
-    user = one("SELECT * FROM users WHERE role=? ORDER BY id LIMIT 1", (role,))
-    if not user: raise HTTPException(404, "No demo account is configured")
+    """Issue a demo session only for the explicitly seeded staff demo accounts."""
+    if not DEMO_MODE:
+        raise HTTPException(403, "Demo login is disabled")
+    login_id = DEMO_LOGIN_IDS.get(role)
+    if not login_id:
+        raise HTTPException(403, "Demo login is available only for staff demo accounts")
+    user = one(
+        "SELECT * FROM users WHERE role=? AND login_id=?",
+        (role, login_id),
+    )
+    if not user:
+        raise HTTPException(404, "The configured staff demo account is unavailable")
     token = secrets.token_urlsafe(32)
     with conn() as db: db.execute("INSERT INTO sessions(token,user_id,expires_at,login_email) VALUES(?,?,?,?)", (token,user["id"],time.time()+8*3600,user["email"]))
     return {"token":token,"user":public_user(user),"demo":True}

@@ -6,6 +6,7 @@ __pycache__/
 *.py[cod]
 generated_certificates/
 data/*.sqlite3
+data/*.csv
 demo_certificate.pdf
 original_hash.txt
 test.py

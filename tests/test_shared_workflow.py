@@ -2,6 +2,7 @@ import smtplib
 import sqlite3
 import tempfile
 import unittest
+import csv
 from pathlib import Path
 from unittest.mock import patch
 
@@ -9,6 +10,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import main
+from scripts.import_students import import_students
 
 
 class SharedWorkflowTests(unittest.TestCase):
@@ -117,6 +119,97 @@ class SharedWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(verified.status_code, 200, verified.text)
         self.assertEqual(verified.json()["user"]["role"], "office")
+
+    def test_imported_student_can_only_sign_in_with_otp(self):
+        source = Path(self.temp_dir.name) / "students.csv"
+        with source.open("w", newline="", encoding="utf-8") as file:
+            writer = csv.DictWriter(
+                file,
+                fieldnames=["login_id", "full_name", "email", "department"],
+            )
+            writer.writeheader()
+            writer.writerow(
+                {
+                    "login_id": "1RN25CD026",
+                    "full_name": "Test Student",
+                    "email": "student.test@example.edu",
+                    "department": "CSE (Data Science)",
+                }
+            )
+
+        with main.conn() as db:
+            db.execute(
+                "UPDATE users SET email=? WHERE login_id IN (?, ?, ?)",
+                (
+                    "student.test@example.edu",
+                    "1RV22CS041",
+                    "HOD-CS-101",
+                    "PRINCIPAL-001",
+                ),
+            )
+        self.assertEqual(
+            import_students(source, main.DB, restore_demo_emails=True),
+            1,
+        )
+        self.assertEqual(
+            main.one(
+                "SELECT count(*) AS n FROM users "
+                "WHERE lower(email)=lower(?)",
+                ("student.test@example.edu",),
+            )["n"],
+            1,
+        )
+        legacy_login = self.client_one.post(
+            "/api/auth/student-login",
+            json={"login_id": "1RN25CD026", "dob": ""},
+        )
+        self.assertEqual(legacy_login.status_code, 410)
+        started = self.client_one.post(
+            "/api/auth/request-otp",
+            json={
+                "login_id": "1RN25CD026",
+                "email": "student.test@example.edu",
+            },
+        )
+        self.assertEqual(started.status_code, 200, started.text)
+        self.assertEqual(
+            self.client_one.post(
+                "/api/auth/demo-login?role=student"
+            ).status_code,
+            403,
+        )
+        verified = self.client_one.post(
+            "/api/auth/verify-otp",
+            json={
+                "login_id": "1RN25CD026",
+                "code": started.json()["dev_otp"],
+            },
+        )
+        self.assertEqual(verified.status_code, 200, verified.text)
+        self.assertEqual(verified.json()["user"]["role"], "student")
+
+    def test_demo_login_is_limited_to_explicit_staff_demo_accounts(self):
+        denied_student = self.client_one.post("/api/auth/demo-login?role=student")
+        allowed_office = self.client_one.post("/api/auth/demo-login?role=office")
+        self.assertEqual(denied_student.status_code, 403)
+        self.assertEqual(allowed_office.status_code, 200, allowed_office.text)
+        self.assertEqual(allowed_office.json()["user"]["login_id"], "OFFICE-001")
+
+    def test_otp_refuses_a_mailbox_registered_to_multiple_accounts(self):
+        with main.conn() as db:
+            db.execute(
+                "UPDATE users SET email=? WHERE login_id=?",
+                ("aarav.shah@college.edu", "HOD-CS-101"),
+            )
+        response = self.client_one.post(
+            "/api/auth/request-otp",
+            json={
+                "login_id": "HOD-CS-101",
+                "email": "aarav.shah@college.edu",
+            },
+        )
+        self.assertEqual(response.status_code, 409)
+        self.assertIn("multiple accounts", response.json()["detail"])
 
     def test_request_requires_a_unique_hod_for_the_student_department(self):
         student_token = self.login(
