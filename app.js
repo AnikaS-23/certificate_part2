@@ -11,6 +11,7 @@ let selectedType = 'bonafide';
 let currentUser = null;
 let executiveQueueFilter = 'pending';
 let latestStudentRequests = [];
+let showAllStudentRequests = false;
 const requests = [
   {name:'Meera Nair', initials:'MN', usn:'1RV22CS022', certificate:'Bonafide Certificate', purpose:'Scholarship application', submitted:'Today, 09:42', status:'Pending'},
   {name:'Kunal Mehta', initials:'KM', usn:'1RV22CS067', certificate:'Internship Permission', purpose:'Product Design Intern · Fluxroom', submitted:'Yesterday, 16:10', status:'Pending'},
@@ -24,39 +25,61 @@ function inspectRequest(index){ const r=requests[index]; $$('.queue-item').forEa
   $('#reject-request').addEventListener('click',()=>{r.status='Rejected'; showToast('Rejection note requested'); $('.decision-actions').insertAdjacentHTML('afterend','<p class="rejection-note">A rejection reason is required before sending this decision.</p>');});
   $('#verify-certificate').addEventListener('click',()=>$('#verify-dialog').showModal());
 }
-$$('.role').forEach(button=>button.addEventListener('click',()=>{
-  const executive=button.dataset.role==='executive';
-  const requestedRole=executive?'executive':'student';
-  const authenticatedRole=currentUser?.role==='student'?'student':currentUser?'executive':null;
-  if(authenticatedRole && requestedRole!==authenticatedRole){
-    showToast('This account only has access to its assigned dashboard.');
-    return;
-  }
-  $$('.role').forEach(b=>{b.classList.toggle('active',b===button);b.setAttribute('aria-selected',b===button)});
-  $('#student-view').classList.toggle('hidden',executive);
-  $('#executive-view').classList.toggle('hidden',!executive);
-  $('#student-nav').classList.toggle('hidden',executive);
-  $('#executive-nav').classList.toggle('hidden',!executive);
-  const principal=executive&&currentUser?.role==='principal';
-  $('#executive-view').classList.toggle('principal-dashboard',principal);
-  $('#context-label').textContent=principal?'Principal desk':executive?currentUser?.role==='hod'?'HOD desk':'Executive desk':'Student desk';
-  $('#page-title').innerHTML=principal?'Institutional approval<br><em>desk.</em>':executive?'Department review<br><em>desk.</em>':'Your documents,<br><em>on their way.</em>';
-  $('#intro-copy').textContent=principal?'Review requests forwarded by the department and record the institution’s final decision.':executive?'Review student applications, then move each request to its next responsible authority.':'Request official letters without visiting an administrative counter.';
-  const executiveLinks=$$('#executive-nav a');
-  if(executiveLinks.length){
-    executiveLinks[0].lastChild.textContent=principal?'Overview':'Department queue';
-    executiveLinks[1].lastChild.textContent=principal?'Pending approvals':'Pending review';
-    executiveLinks[2].lastChild.textContent='Request history';
-  }
+function applyDashboardRole(user) {
+  const executive = user.role !== 'student';
+  const principal = user.role === 'principal';
+  const hod = user.role === 'hod';
+  const office = user.role === 'office';
+  $('#student-view').classList.toggle('hidden', executive);
+  $('#executive-view').classList.toggle('hidden', !executive);
+  $('#executive-view').classList.toggle('principal-dashboard', principal || office);
+  $('#context-label').textContent = principal ? 'Principal desk' : office ? 'Office desk' : hod ? 'HOD desk' : 'Student desk';
+  $('#queue-eyebrow').textContent = principal
+    ? 'Principal queue'
+    : office
+      ? 'Office queue'
+      : 'Department queue';
+  $('#page-title').innerHTML = principal
+    ? 'Institutional approval<br><em>desk.</em>'
+    : office
+      ? 'Office approval<br><em>desk.</em>'
+    : hod
+      ? 'Department review<br><em>desk.</em>'
+      : 'Your documents,<br><em>on their way.</em>';
+  $('#intro-copy').textContent = principal
+    ? 'Review requests forwarded by the department and record the institution’s final decision.'
+    : office
+      ? 'Review internship permission requests forwarded by the department.'
+    : hod
+      ? 'Review student applications, then move each request to its next responsible authority.'
+      : 'Request official letters without visiting an administrative counter.';
+  $('#request-trigger').classList.toggle('hidden', executive);
+  $('#history-filter').textContent = hod ? 'Request history →' : 'Completed requests →';
   $$('#executive-view .metric').forEach(metric=>{
-    const filter=principal?metric.dataset.principalFilter||metric.dataset.filter:metric.dataset.hodFilter||metric.dataset.filter;
+    const filter=principal
+      ? metric.dataset.principalFilter||metric.dataset.filter
+      : office
+        ? metric.dataset.officeFilter||metric.dataset.filter
+        : metric.dataset.hodFilter||metric.dataset.filter;
     metric.dataset.filter=filter;
-    const label=principal?metric.dataset.principalLabel:metric.dataset.hodLabel;
+    const label=principal
+      ? metric.dataset.principalLabel
+      : office
+        ? metric.dataset.officeLabel
+        : metric.dataset.hodLabel;
     if(label) $('.metric-label',metric).textContent=label;
   });
-  $('#request-trigger').classList.toggle('hidden',executive);
-  if(executive && !currentUser) renderQueue();
-}));
+}
+function updateDateLine() {
+  $('#date-line').textContent = new Intl.DateTimeFormat('en-IN', {
+    weekday: 'long',
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric'
+  }).format(new Date());
+}
+updateDateLine();
+setInterval(updateDateLine, 60000);
 $$('.type-card').forEach(card=>card.addEventListener('click',()=>{selectedType=card.dataset.type;$$('.type-card').forEach(c=>c.classList.toggle('selected',c===card));}));
 function openRequest(){
   const internship=selectedType==='internship';
@@ -91,18 +114,27 @@ $('#request-trigger').addEventListener('click',openRequest);$('#start-request').
 function applyExecutiveFilter(filter){
   executiveQueueFilter=filter;
   $$('.metric').forEach(metric=>metric.classList.toggle('active',metric.dataset.filter===filter));
-  const title={pending:'Requests awaiting review',accepted:'Accepted requests',total:currentUser?.role==='principal'?'Requests received by the Principal':'All department requests',approved:'Approved requests',rejected:'Rejected requests',history:'Request history'}[filter];
+  const title={
+    pending:'Requests awaiting review',
+    accepted:'Accepted / forwarded requests',
+    total:currentUser?.role==='principal'
+      ? 'Requests received by the Principal'
+      : currentUser?.role==='office'
+        ? 'Requests received by the Office'
+        : 'All department requests',
+    approved:'Issued requests',
+    rejected:'Rejected requests',
+    completed:'Completed requests',
+    history:'Request history'
+  }[filter];
   if(title) $('#queue-title').textContent=title;
   if(currentUser) refreshLiveData(currentUser,{silent:true});
   else renderQueue(filter==='accepted'?requests.filter(r=>r.status==='Forwarded'):requests);
 }
 $$('.metric').forEach(metric=>metric.addEventListener('click',()=>applyExecutiveFilter(metric.dataset.filter)));
-$$('#executive-nav a').forEach(link=>link.addEventListener('click',event=>{
-  const filter=link.hash==='#issued'?'history':link.hash==='#pending'?'pending':null;
-  if(!filter) return;
-  event.preventDefault();
-  applyExecutiveFilter(filter);
-}));
+$('#history-filter').addEventListener('click', () => {
+  applyExecutiveFilter(currentUser?.role === 'hod' ? 'history' : 'completed');
+});
 $('.details-button').addEventListener('click',()=>{
   if (latestStudentRequests.length) showStudentRequestDetails(latestStudentRequests[0]);
 });
@@ -127,15 +159,29 @@ const api = async (path, options = {}) => {
   }
   return data;
 };
-let loginRole = 'student';
 const loginDialog = $('#login-dialog');
 const loginError = $('#login-error');
 let dashboardRefreshTimer = null;
 let dashboardRefreshInProgress = null;
 let dashboardRefreshPending = null;
 let lastDashboardError = null;
+$('#see-more-requests').addEventListener('click', () => {
+  showAllStudentRequests = !showAllStudentRequests;
+  const button = $('#see-more-requests');
+  button.innerHTML = showAllStudentRequests
+    ? 'Show latest five <span>↑</span>'
+    : 'See more requests <span>↓</span>';
+  $$('#requests-table-body [data-request-row]').forEach((row, index) => {
+    row.classList.toggle('hidden', index >= 5 && !showAllStudentRequests);
+  });
+});
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && currentUser) {
+    refreshLiveData(currentUser, { silent: true });
+  }
+});
 function roleLabel(role) {
-  return ({ hod: 'HOD', principal: 'Principal', student: 'Student' })[role] || role || 'System';
+  return ({ hod: 'HOD', principal: 'Principal', office: 'Office', student: 'Student' })[role] || role || 'System';
 }
 function renderLatestStudentRequest(request) {
   const statusElement = $('#latest-request-status');
@@ -155,6 +201,7 @@ function renderLatestStudentRequest(request) {
   const statusLabels = {
     hod_review: 'HOD review',
     principal_review: 'Principal review',
+    office_review: 'Office review',
     approved: 'Issued',
     rejected: 'Rejected'
   };
@@ -197,12 +244,14 @@ function showStudentRequestDetails(request) {
   const rejectionEvent = [...history].reverse().find(item => item.action === 'reject');
   const rejectedBy = rejectionEvent
     ? roleLabel(rejectionEvent.actor_role)
-    : request.principal_id ? 'Principal' : request.hod_id ? 'HOD' : 'Reviewer';
+    : request.principal_id ? 'Principal'
+      : request.office_id ? 'Office'
+        : request.hod_id ? 'HOD' : 'Reviewer';
   const historyLabels = {
     submitted: 'Application submitted',
     accept: 'HOD accepted and forwarded',
-    forward: 'HOD forwarded to Principal',
-    final_approve: 'Principal approved and issued',
+    forward: `HOD forwarded to ${request.cert_type === 'bonafide' ? 'Principal' : 'Office'}`,
+    final_approve: `${request.cert_type === 'bonafide' ? 'Principal' : 'Office'} approved and issued`,
     revoked: 'Certificate revoked',
     document_uploaded: 'Supporting document uploaded'
   };
@@ -241,23 +290,25 @@ function resetOtpScreen(clearCredentials = false) {
   if (clearCredentials) {
     $('#login-id').value = '';
     $('#login-email').value = '';
-    loginRole = 'student';
-    $$('.login-role-button').forEach(button => {
-      button.classList.toggle('active', button.dataset.loginRole === loginRole);
-    });
-    $('#login-id-label').firstChild.textContent = 'University seat number';
-    $('#login-id').placeholder = 'e.g. 1RV22CS041';
+    $('#login-id-label').firstChild.textContent = 'USN or assigned login ID';
+    $('#login-id').placeholder = 'Enter your assigned login ID';
   }
 }
 function setLoggedIn(user) {
   currentUser = user;
   executiveQueueFilter = 'pending';
+  showAllStudentRequests = false;
   lastDashboardError = null;
   $('#login-dialog').close();
   $('.profile b').textContent = user.full_name;
-  $('.profile span').textContent = user.role === 'student' ? user.programme : user.designation;
+  $('.profile span').textContent = user.role === 'student'
+    ? `${user.login_id} · ${user.department || user.programme || 'Student'}`
+    : user.designation;
+  $('#student-context').textContent = user.role === 'student'
+    ? `${user.login_id} · ${user.department || user.programme || 'Department not assigned'}`
+    : '';
   $('.avatar').textContent = user.full_name.split(' ').map(n => n[0]).slice(0, 2).join('');
-  document.querySelector(`[data-role="${user.role === 'student' ? 'student' : 'executive'}"]`).click();
+  applyDashboardRole(user);
   refreshLiveData(user);
   if (dashboardRefreshTimer) clearInterval(dashboardRefreshTimer);
   const sessionToken = localStorage.getItem('certiflow_token');
@@ -268,8 +319,10 @@ function setLoggedIn(user) {
       return;
     }
 
-    refreshLiveData(user, { silent: true });
-  }, 2000);
+    if (document.visibilityState === 'visible') {
+      refreshLiveData(user, { silent: true });
+    }
+  }, 30000);
   dashboardRefreshTimer = refreshTimer;
 }
 
@@ -293,8 +346,8 @@ async function refreshLiveData(user, { silent = false } = {}) {
 const tableBody = $('#requests-table-body');
 
 if (tableBody) {
-  tableBody.innerHTML = mine.length
-    ? mine.map(request => {
+tableBody.innerHTML = mine.length
+  ? mine.map((request, index) => {
         const cert = request.certificate;
         const issued = cert && cert.status === 'valid';
 
@@ -305,7 +358,7 @@ if (tableBody) {
         const status = request.status.replaceAll('_', ' ');
 
         return `
-          <tr>
+          <tr data-request-row class="${index >= 5 && !showAllStudentRequests ? 'hidden' : ''}">
             <td><span class="doc-icon">⌁</span><b>${title}</b></td>
             <td class="mono">${request.id}</td>
             <td>${new Date(request.created_at).toLocaleDateString('en-IN', {
@@ -314,14 +367,17 @@ if (tableBody) {
               year: 'numeric'
             })}</td>
             <td>
-              <span class="status ${issued ? 'green' : 'amber'}">
-                <i></i>${issued ? 'Issued' : status}
+              <span class="status ${issued ? 'green' : statusTone(request.status)}">
+                  <i></i>${issued ? 'Issued' : status}
               </span>
             </td>
             <td>
               <button type="button" class="row-button" data-request-details="${escapeHtml(request.id)}">Details</button>
               ${issued
-                ? `<button class="row-button issued"
+                ? `<button type="button" class="row-button preview-certificate"
+                     data-preview-cert="${escapeHtml(cert.cert_id)}"
+                     aria-label="View ${title} PDF">View PDF</button>
+                   <button class="row-button issued"
                      data-download-cert="${escapeHtml(cert.cert_id)}"
                      aria-label="Download ${title}">↓</button>`
                 : ''}
@@ -331,11 +387,18 @@ if (tableBody) {
       }).join('')
     : '<tr><td colspan="5">No requests submitted yet.</td></tr>';
 
+  $('#see-more-requests').classList.toggle('hidden', mine.length <= 5);
+
   tableBody.onclick = async event => {
     const detailsButton = event.target.closest('[data-request-details]');
     if (detailsButton) {
       const request = latestStudentRequests.find(item => item.id === detailsButton.dataset.requestDetails);
       if (request) showStudentRequestDetails(request);
+      return;
+    }
+    const previewButton = event.target.closest('[data-preview-cert]');
+    if (previewButton) {
+      previewCertificate(previewButton.dataset.previewCert);
       return;
     }
     const button = event.target.closest('[data-download-cert]');
@@ -594,11 +657,49 @@ if (timeline && latest.timeline) {
     }
   }
 
+  async function openPdfPreview(path, errorMessage) {
+    const previewWindow = window.open('about:blank', '_blank');
+    if (!previewWindow) {
+      showToast('Allow pop-ups to preview the certificate PDF.');
+      return;
+    }
+    try {
+      const response = await fetch(path, {
+        headers: { Authorization: `Bearer ${localStorage.getItem('certiflow_token')}` }
+      });
+      if (!response.ok) {
+        const error = await response.json().catch(() => ({}));
+        throw new Error(error.detail || errorMessage);
+      }
+      const url = URL.createObjectURL(await response.blob());
+      previewWindow.location.href = url;
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (error) {
+      previewWindow.close();
+      showToast(error.message);
+    }
+  }
+
+  function previewCertificate(certId) {
+    return openPdfPreview(
+      `${API_BASE}/api/certificates/${encodeURIComponent(certId)}/download`,
+      'Certificate preview failed'
+    );
+  }
+
+  function previewRequestCertificate(requestId) {
+    return openPdfPreview(
+      `${API_BASE}/api/requests/${encodeURIComponent(requestId)}/preview`,
+      'Draft preview failed'
+    );
+  }
+
   function showApiInspection(request, user) {
     if (!request) return;
     const title = request.cert_type === 'bonafide' ? 'Bonafide Certificate' : 'Internship Permission';
     const canReview = (user.role === 'hod' && request.status === 'hod_review') ||
-      (user.role === 'principal' && request.status === 'principal_review');
+      (user.role === 'principal' && request.cert_type === 'bonafide' && request.status === 'principal_review') ||
+      (user.role === 'office' && request.cert_type === 'internship' && request.status === 'office_review');
     const submittedAt = new Date(request.created_at).toLocaleString();
     const documents = request.documents || [];
     const history = request.history || [];
@@ -606,8 +707,8 @@ if (timeline && latest.timeline) {
     const historyLabels = {
       submitted: 'Application submitted',
       accept: 'HOD accepted and forwarded',
-      forward: 'HOD forwarded to Principal',
-      final_approve: 'Principal approved and issued',
+      forward: `HOD forwarded to ${request.cert_type === 'bonafide' ? 'Principal' : 'Office'}`,
+      final_approve: `${request.cert_type === 'bonafide' ? 'Principal' : 'Office'} approved and issued`,
       revoked: 'Certificate revoked',
       document_uploaded: 'Supporting document uploaded'
     };
@@ -616,8 +717,8 @@ if (timeline && latest.timeline) {
       actions = `<div class="decision-actions">
         <button class="secondary reject" data-api-action="reject">Reject</button>
         ${user.role === 'hod'
-          ? '<button class="primary" data-api-action="accept">Accept & Forward to Principal</button>'
-          : '<button class="primary" data-api-action="final_approve">Final Accept & Sign</button>'}
+          ? `<button class="primary" data-api-action="accept">Forward to ${request.cert_type === 'bonafide' ? 'Principal' : 'Office'}</button>`
+          : '<button class="primary" data-api-action="final_approve">Accept and Issue</button>'}
       </div>`;
     }
     const documentList = documents.length
@@ -633,7 +734,15 @@ if (timeline && latest.timeline) {
           <div class="inspect-copy"><span>Issue date</span><p>${escapeHtml(new Date(certificate.issued_at).toLocaleString())}</p></div>
           <div class="inspect-copy"><span>Approved by</span><p>${escapeHtml(certificate.signed_by || 'Not recorded')}</p></div>
           <div class="inspect-copy"><span>Certificate status</span><p>${escapeHtml(certificate.status)}</p></div>
+          <button type="button" class="secondary" id="view-issued-certificate">View certificate PDF</button>
           <button type="button" class="secondary" id="download-issued-certificate">Download issued certificate PDF</button>
+        </section>`
+      : '';
+    const draftPreview = !certificate && ['hod_review', 'principal_review', 'office_review'].includes(request.status)
+      ? `<section class="inspect-section">
+          <h4>Certificate preview</h4>
+          <p class="inspect-muted">Watermarked draft. Certificate number, QR verification, integrity hash, and final approval records are added when issued.</p>
+          <button type="button" class="secondary" id="preview-request-certificate">View draft PDF</button>
         </section>`
       : '';
     const historyList = history.length
@@ -684,6 +793,7 @@ if (timeline && latest.timeline) {
         <h4>Approval status and history</h4>
         ${historyList}
       </section>
+      ${draftPreview}
       ${certificateDetails}
       ${actions}`;
     $$('.document-download', $('#inspection')).forEach(button => {
@@ -694,6 +804,14 @@ if (timeline && latest.timeline) {
     if (certificateDownload) {
       certificateDownload.addEventListener('click', () => downloadIssuedCertificate(certificate));
     }
+    const certificatePreview = $('#view-issued-certificate', $('#inspection'));
+    if (certificatePreview) {
+      certificatePreview.addEventListener('click', () => previewCertificate(certificate.cert_id));
+    }
+    const requestPreview = $('#preview-request-certificate', $('#inspection'));
+    if (requestPreview) {
+      requestPreview.addEventListener('click', () => previewRequestCertificate(request.id));
+    }
     const recordDecision = async (action, reason, button) => {
       button.disabled = true;
       try {
@@ -701,7 +819,12 @@ if (timeline && latest.timeline) {
           method: 'POST',
           body: JSON.stringify({ request_id: request.id, action, reason })
         });
-        showToast(action === 'final_approve' ? 'Certificate issued with verification hash' : action === 'accept' || action === 'forward' ? 'Request forwarded to Principal' : 'Decision recorded');
+        const destination = request.cert_type === 'bonafide' ? 'Principal' : 'Office';
+        showToast(action === 'final_approve'
+          ? 'Certificate issued with verification hash'
+          : action === 'accept' || action === 'forward'
+            ? `Request forwarded to ${destination}`
+            : 'Decision recorded');
         refreshLiveData(user);
         $('#inspection').innerHTML = '<div class="inspect-empty"><span>✓</span><h3>Decision recorded</h3><p>The request decision has been recorded. The student will be notified by email.</p></div>';
       } catch (error) {
@@ -742,37 +865,6 @@ if (timeline && latest.timeline) {
       });
     }));
   }
-  /*added by Anika*/
-  $$('.login-role-button').forEach(button => {
-    button.addEventListener('click', () => {
-      loginRole = button.dataset.loginRole;
-      $('#otp-code').value = '';
-      $('#otp-email-hint').textContent = '';
-      $('#dev-otp').textContent = '';
-      $('#otp-start-form').classList.remove('hidden');
-      $('#otp-verify-form').classList.add('hidden');
-      loginError.classList.add('hidden');
-
-    const isStudent = loginRole === 'student';
-
-    $$('.login-role-button').forEach(b => {
-      b.classList.toggle('active', b === button);
-    });
-
-    $('#login-id-label').firstChild.textContent =
-      isStudent ? 'University seat number' : 'Teacher / executive ID';
-
-    $('#login-id').placeholder =
-      isStudent ? 'e.g. 1RV22CS041' : 'e.g. HOD-CS-101';
-
-    const emailLabel = $('#login-email-label');
-    emailLabel.hidden = false;
-    emailLabel.classList.remove('hidden');
-    emailLabel.style.removeProperty('display');
-    $('#login-email').required = true;
-  });
-});
-/* added by anika*/
 $('#otp-start-form').addEventListener('submit', async event => {
   event.preventDefault();
   resetOtpScreen();
@@ -787,7 +879,6 @@ $('#otp-start-form').addEventListener('submit', async event => {
     const result = await api('/api/auth/request-otp', {
       method: 'POST',
       body: JSON.stringify({
-        role: loginRole,
         login_id: loginId.value.trim(),
         email: loginEmail.value.trim()
       })
@@ -875,6 +966,7 @@ document.getElementById('logout-button').addEventListener('click', () => {
   dashboardRefreshTimer = null;
   currentUser = null;
   latestStudentRequests = [];
+  showAllStudentRequests = false;
   dashboardRefreshPending = null;
   lastDashboardError = null;
   localStorage.removeItem('certiflow_token');
@@ -883,7 +975,10 @@ document.getElementById('logout-button').addEventListener('click', () => {
   document.querySelector('.profile b').textContent = 'Not logged in';
   document.querySelector('.profile span').textContent = '';
   document.querySelector('.avatar').textContent = '?';
+  $('#student-context').textContent = '';
   $('#requests-table-body').innerHTML = '<tr><td colspan="5">No requests submitted yet.</td></tr>';
+  $('#see-more-requests').classList.add('hidden');
+  $('#see-more-requests').innerHTML = 'See more requests <span>↓</span>';
   renderLatestStudentRequest(null);
   const certificateActions = document.querySelector('#student-certificate-actions');
   if (certificateActions) certificateActions.remove();
@@ -894,10 +989,7 @@ document.getElementById('logout-button').addEventListener('click', () => {
   $('#queue-list').replaceChildren();
   $('#inspection').innerHTML = '<div class="inspect-empty"><span>↙</span><h3>Choose a request</h3><p>Student details and approval actions appear here.</p></div>';
 
-  const studentBtn = document.querySelector('[data-role="student"]');
-  if (studentBtn && !studentBtn.classList.contains('active')) {
-    studentBtn.click();
-  }
+  applyDashboardRole({ role: 'student' });
 
   resetOtpScreen(true);
   loginDialog.showModal();

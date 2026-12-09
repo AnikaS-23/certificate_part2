@@ -45,15 +45,24 @@ certificate QR codes, so issue new PDFs if the host address changes.
 
 ## Request review and supporting documents
 
+The full-screen sign-in uses one account ID and institutional email OTP form;
+the server assigns the dashboard from the authenticated account. Students
+cannot choose a department or HOD: the request is matched to the HOD assigned
+to the student's department, and submission is blocked if that mapping is
+missing or ambiguous.
+
 Students submit a reason separately from the certificate's purpose, with
 optional additional information and up to five supporting PDF, PNG, or JPEG
-files (10 MB per file). HOD and Principal reviewers can open a request to see
+files (10 MB per file). HOD, Principal, and Office reviewers can open authorized requests to see
 the student's identity and course, application details, attachments, current
-status, and approval activity. Rejections require a reason; the reason and
+status, and approval activity. Bonafide requests route from the department HOD
+to the Principal; internship permission requests route from the HOD to the
+Office. Only the Principal can issue bonafide certificates, and only the
+Office can issue internship permission letters. Rejections require a reason; the reason and
 rejecting authority are saved in the request history and shown to the student.
-The HOD request history lists requests accepted and forwarded to the Principal
-by the HOD (including requests later approved by the Principal) and requests
-rejected by the HOD, with current status and any rejection reason. Attachments
+The HOD request history lists requests handled by that department, including
+requests forwarded to the Principal or Office and requests rejected by the HOD.
+Attachments
 are stored outside the static web
 root and are downloadable only by the student who submitted the request and
 authorized reviewers.
@@ -61,9 +70,18 @@ authorized reviewers.
 Issued certificates are separate from request details. Bonafide certificates
 confirm enrolment and state the selected purpose; internship letters state the
 organization, role, dates, and intended use. New PDFs include the recorded HOD
-review and Principal approval, certificate number, issue date, QR verification,
+review and the appropriate final authority's approval, certificate number, issue date, QR verification,
 and integrity hash. Student reason and extra notes remain in the review record
 and are not copied verbatim onto the issued certificate.
+
+The Student dashboard initially displays the five most recent requests; use
+**See more requests** to reveal older entries. Reviewers can open request
+history from the queue. While a request is under review, reviewers can open a
+watermarked draft PDF; the certificate number, QR verification, integrity hash,
+and final approval records are added only when the certificate is issued.
+Issued certificates can also be previewed or downloaded. Live dashboard
+refresh runs every 30 seconds while the page is visible; login, request
+submission, and review decisions still trigger immediate refreshes.
 
 Demo records:
 
@@ -72,3 +90,4 @@ Demo records:
 | Student | `1RV22CS041` | `2004-08-15` |
 | HOD | `HOD-CS-101` | `1978-03-11` |
 | Principal | `PRINCIPAL-001` | `1969-09-22` |
+| Office | `OFFICE-001` | `1980-01-01` |

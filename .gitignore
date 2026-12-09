@@ -10,3 +10,5 @@ demo_certificate.pdf
 original_hash.txt
 test.py
 tests/__pycache__/
+
+.impeccable/

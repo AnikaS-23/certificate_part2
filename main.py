@@ -12,7 +12,7 @@ from uuid import uuid4
 
 import qrcode
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 from reportlab.lib import colors
@@ -191,10 +191,20 @@ def bootstrap():
         CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, role TEXT NOT NULL, login_id TEXT UNIQUE NOT NULL, dob TEXT NOT NULL, full_name TEXT NOT NULL, email TEXT NOT NULL, department TEXT, programme TEXT, semester TEXT, academic_year TEXT, designation TEXT, recipient_email TEXT, login_email TEXT);
         CREATE TABLE IF NOT EXISTS otps (login_id TEXT PRIMARY KEY, code_hash TEXT NOT NULL, expires_at REAL NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, resend_after REAL NOT NULL);
         CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL, expires_at REAL NOT NULL);
-        CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, student_id INTEGER NOT NULL, cert_type TEXT NOT NULL, purpose TEXT, company_name TEXT, start_date TEXT, end_date TEXT, domain_role TEXT, mobile_number TEXT, reason TEXT, additional_info TEXT, status TEXT NOT NULL, rejection_reason TEXT, assigned_hod_id INTEGER, hod_id INTEGER, principal_id INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS requests (id TEXT PRIMARY KEY, student_id INTEGER NOT NULL, cert_type TEXT NOT NULL, purpose TEXT, company_name TEXT, start_date TEXT, end_date TEXT, domain_role TEXT, mobile_number TEXT, reason TEXT, additional_info TEXT, status TEXT NOT NULL, rejection_reason TEXT, assigned_hod_id INTEGER, hod_id INTEGER, principal_id INTEGER, office_id INTEGER, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS request_documents (id TEXT PRIMARY KEY, request_id TEXT NOT NULL, original_name TEXT NOT NULL, storage_name TEXT NOT NULL, content_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, uploaded_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS certificates (cert_id TEXT PRIMARY KEY, request_id TEXT UNIQUE NOT NULL, student_id INTEGER NOT NULL, status TEXT NOT NULL, sha256_hash TEXT NOT NULL, issued_at TEXT NOT NULL, signed_by TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS audit_logs (id INTEGER PRIMARY KEY, request_id TEXT, actor_id INTEGER, action TEXT NOT NULL, note TEXT, created_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS idx_requests_student_created
+            ON requests(student_id, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_requests_assignee_status_created
+            ON requests(assigned_hod_id, status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_requests_status_created
+            ON requests(status, created_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_audit_logs_request
+            ON audit_logs(request_id, id);
+        CREATE INDEX IF NOT EXISTS idx_request_documents_request
+            ON request_documents(request_id, uploaded_at, id);
         """)
         request_columns = [row["name"] for row in db.execute(
             "PRAGMA table_info(requests)"
@@ -202,6 +212,8 @@ def bootstrap():
         for column in ("mobile_number", "reason", "additional_info"):
             if column not in request_columns:
                 db.execute(f"ALTER TABLE requests ADD COLUMN {column} TEXT")
+        if "office_id" not in request_columns:
+            db.execute("ALTER TABLE requests ADD COLUMN office_id INTEGER")
 
         otp_columns = [row["name"] for row in db.execute(
             "PRAGMA table_info(otps)"
@@ -232,7 +244,17 @@ def bootstrap():
               ("student","1RV22CS022","2004-04-18","Meera Nair","meera.nair@college.edu","Computer Science","B.E. Computer Science","7","2026–27","Student"),
               ("hod","HOD-CS-101","1978-03-11","Prof. N. Rao","n.rao@college.edu","Computer Science",None,None,None,"Head of Department"),
               ("principal","PRINCIPAL-001","1969-09-22","Dr. Kavita Menon","principal@college.edu",None,None,None,None,"Principal"),
+              ("office","OFFICE-001","1980-01-01","CertiFlow Office","office@college.edu",None,None,None,None,"Certificate Office"),
             ])
+        elif DEMO_MODE and not db.execute(
+            "SELECT 1 FROM users WHERE role='office' LIMIT 1"
+        ).fetchone():
+            db.execute(
+                "INSERT INTO users(role,login_id,dob,full_name,email,designation) "
+                "VALUES(?,?,?,?,?,?)",
+                ("office", "OFFICE-001", "1980-01-01", "CertiFlow Office",
+                 "office@college.edu", "Certificate Office"),
+            )
 bootstrap()
 
 def notification_email_for(user):
@@ -282,7 +304,7 @@ def public_base_url():
     return f"http://{host_ip}:{port}"
 
 class OtpStart(BaseModel):
-    role: Literal["student", "executive"]
+    role: Literal["student", "executive"] | None = None
     login_id: str
     email: str
 class OtpVerify(BaseModel): login_id: str; code: str
@@ -350,7 +372,9 @@ def request_otp(payload: OtpStart):
             "No institutional account found for this ID"
         )
 
-    if (payload.role == "student") != (user["role"] == "student"):
+    if payload.role is not None and (
+        (payload.role == "student") != (user["role"] == "student")
+    ):
         raise HTTPException(
             401,
             "Account does not match the selected role"
@@ -467,7 +491,7 @@ def verify_otp(payload: OtpVerify):
     return {"token":token,"user":public_user(user)}
 
 @app.post("/api/auth/demo-login")
-def demo_login(role: Literal["student", "hod", "principal"]):
+def demo_login(role: Literal["student", "hod", "principal", "office"]):
     """Development-only shortcut for UI work before ERP credentials are connected."""
     if not DEMO_MODE: raise HTTPException(403, "Demo login is disabled")
     user = one("SELECT * FROM users WHERE role=? ORDER BY id LIMIT 1", (role,))
@@ -483,7 +507,9 @@ def find_department_hod_id(department: str | None) -> int | None:
     if not department:
         return None
     hods = rows("SELECT id FROM users WHERE role='hod' AND department=? ORDER BY id ASC", (department,))
-    return hods[0]["id"] if len(hods) == 1 else None
+    if len(hods) != 1:
+        return None
+    return hods[0]["id"]
 
 def hod_can_access_request(user, r, student=None) -> bool:
     if user["role"] != "hod":
@@ -494,14 +520,36 @@ def hod_can_access_request(user, r, student=None) -> bool:
         return False
     if r["assigned_hod_id"] is not None:
         return r["assigned_hod_id"] == user["id"]
-    return True
+    return find_department_hod_id(user["department"]) == user["id"]
 
 def can_view_request(user, request_record) -> bool:
     if user["role"] == "student":
         return request_record["student_id"] == user["id"]
     if user["role"] == "hod":
         return hod_can_access_request(user, request_record)
-    return user["role"] == "principal"
+    if user["role"] == "principal":
+        return (
+            request_record["cert_type"] == "bonafide"
+            and (
+                request_record["status"] == "principal_review"
+                or (
+                    request_record["status"] in ("approved", "rejected")
+                    and request_record["principal_id"] is not None
+                )
+            )
+        )
+    if user["role"] == "office":
+        return (
+            request_record["cert_type"] == "internship"
+            and (
+                request_record["status"] == "office_review"
+                or (
+                    request_record["status"] in ("approved", "rejected")
+                    and request_record["office_id"] is not None
+                )
+            )
+        )
+    return False
 
 async def prepare_request_documents(files):
     if len(files) > MAX_REQUEST_DOCUMENTS:
@@ -634,6 +682,11 @@ async def create_request(request: Request, user=Depends(current_user)):
     if payload.cert_type == "internship" and not all([payload.company_name,payload.start_date,payload.end_date,payload.domain_role]): raise HTTPException(422,"Complete all internship fields")
     request_id = f"REQ-{now().year}-{secrets.token_hex(3).upper()}"
     assigned_hod_id = find_department_hod_id(user["department"])
+    if assigned_hod_id is None:
+        raise HTTPException(
+            409,
+            "A unique HOD must be configured for your department before submitting requests",
+        )
     with conn() as db:
         db.execute(
             """
@@ -671,7 +724,7 @@ async def create_request(request: Request, user=Depends(current_user)):
             db.execute("DELETE FROM requests WHERE id=?", (request_id,))
         raise
 
-    hod = one("SELECT * FROM users WHERE role='hod' LIMIT 1")
+    hod = one("SELECT * FROM users WHERE id=?", (assigned_hod_id,))
 
     if hod:
         hod_email = notification_email_for(hod)
@@ -767,16 +820,20 @@ def request_view(r):
             {
                 "key": "hod_review",
                 "label": "HOD Review",
-                "complete": r["status"] in ("principal_review", "approved") or rejected_by_hod or rejected_by_principal,
+                "complete": r["status"] in (
+                    "principal_review", "office_review", "approved"
+                ) or rejected_by_hod or rejected_by_principal,
             },
             {
-                "key": "principal_review",
-                "label": "Principal Review",
-                "complete": r["status"] == "approved" or rejected_by_principal,
+                "key": "office_review" if r["cert_type"] == "internship" else "principal_review",
+                "label": "Office Review" if r["cert_type"] == "internship" else "Principal Review",
+                "complete": r["status"] == "approved" or rejected_by_principal or (
+                    r["status"] == "rejected" and r["office_id"] is not None
+                ),
             },
             {
                 "key": "approved",
-                "label": "Approved & issued",
+                "label": "Issued",
                 "complete": r["status"] == "approved",
             },
         ],
@@ -788,23 +845,50 @@ def mine(user=Depends(current_user)):
 
 @app.get("/api/executive/queue")
 def queue(status: str | None=None, user=Depends(current_user)):
-    require(user,"hod","principal"); wanted="hod_review" if user["role"]=="hod" else "principal_review"
+    require(user, "hod", "principal", "office")
+    wanted = {
+        "hod": "hod_review",
+        "principal": "principal_review",
+        "office": "office_review",
+    }[user["role"]]
     base_where = ""
     base_params: list = []
     if user["role"] == "hod":
         if not user["department"]:
             return {"summary":{"pending":0,"accepted":0,"total":0,"received":0,"approved":0,"rejected":0},"items":[]}
-        base_where = "s.department=? AND (r.assigned_hod_id IS NULL OR r.assigned_hod_id=?)"
+        assignment_filter = (
+            "(r.assigned_hod_id IS NULL OR r.assigned_hod_id=?)"
+            if find_department_hod_id(user["department"]) == user["id"]
+            else "r.assigned_hod_id=?"
+        )
+        base_where = f"s.department=? AND {assignment_filter}"
         base_params = [user["department"], user["id"]]
+    elif user["role"] == "principal":
+        base_where = (
+            "r.cert_type='bonafide' AND "
+            "(r.status IN ('principal_review','approved') OR "
+            "(r.status='rejected' AND r.principal_id IS NOT NULL))"
+        )
     else:
-        base_where = "(r.status IN ('principal_review','approved') OR (r.status='rejected' AND r.principal_id IS NOT NULL))"
+        base_where = (
+            "r.cert_type='internship' AND "
+            "(r.status IN ('office_review','approved') OR "
+            "(r.status='rejected' AND r.office_id IS NOT NULL))"
+        )
 
     conditions = [base_where] if base_where else []
     params = list(base_params)
-    if status=="accepted": conditions.append("r.status IN ('principal_review','approved')")
-    elif status=="approved": conditions.append("r.status='approved'")
-    elif status=="rejected": conditions.append("r.status='rejected'")
-    elif status=="history":
+    if status == "accepted":
+        conditions.append(
+            "r.status IN ('principal_review','office_review','approved')"
+        )
+    elif status == "approved":
+        conditions.append("r.status='approved'")
+    elif status == "rejected":
+        conditions.append("r.status='rejected'")
+    elif status == "completed":
+        conditions.append("r.status IN ('approved','rejected')")
+    elif status == "history":
         if user["role"] == "hod":
             conditions.append(
                 "(r.hod_id=? OR EXISTS ("
@@ -813,9 +897,13 @@ def queue(status: str | None=None, user=Depends(current_user)):
             )
             params.extend((user["id"], user["id"]))
         else:
-            conditions.append("r.status IN ('principal_review','approved','rejected')")
-    elif status=="total": pass
-    else: conditions.append("r.status=?"); params.append(wanted)
+            conditions.append(
+                "r.status IN (?, 'approved', 'rejected')"
+            )
+            params.append(wanted)
+    elif status != "total":
+        conditions.append("r.status=?")
+        params.append(wanted)
 
     where_sql = (" WHERE " + " AND ".join(conditions)) if conditions else ""
     items=[request_view(r) for r in rows(f"SELECT r.* FROM requests r JOIN users s ON s.id=r.student_id{where_sql} ORDER BY r.created_at DESC",params)]
@@ -823,39 +911,78 @@ def queue(status: str | None=None, user=Depends(current_user)):
     scope_sql = (" WHERE " + base_where) if base_where else ""
     scope_and = (scope_sql + " AND ") if scope_sql else " WHERE "
     total=one(f"SELECT count(*) AS n FROM requests r JOIN users s ON s.id=r.student_id{scope_sql}", base_params)["n"]
-    accepted=one(f"SELECT count(*) AS n FROM requests r JOIN users s ON s.id=r.student_id{scope_and}r.status IN ('principal_review','approved')", base_params)["n"]
+    accepted=one(f"SELECT count(*) AS n FROM requests r JOIN users s ON s.id=r.student_id{scope_and}r.status IN ('principal_review','office_review','approved')", base_params)["n"]
     pending=one(f"SELECT count(*) AS n FROM requests r JOIN users s ON s.id=r.student_id{scope_and}r.status=?", [*base_params, wanted])["n"]
     approved=one(f"SELECT count(*) AS n FROM requests r JOIN users s ON s.id=r.student_id{scope_and}r.status='approved'", base_params)["n"]
     rejected=one(f"SELECT count(*) AS n FROM requests r JOIN users s ON s.id=r.student_id{scope_and}r.status='rejected'", base_params)["n"]
     return {"summary":{"pending":pending,"accepted":accepted,"total":total,"received":total,"approved":approved,"rejected":rejected},"items":items}
 
+@app.get("/api/requests/{request_id}/preview")
+def preview_request_certificate(request_id: str, user=Depends(current_user)):
+    require(user, "hod", "principal", "office")
+    request_record = one("SELECT * FROM requests WHERE id=?", (request_id,))
+    if not request_record:
+        raise HTTPException(404, "Request not found")
+    if not can_view_request(user, request_record):
+        raise HTTPException(403, "You are not authorized to preview this request")
+    if request_record["status"] not in (
+        "hod_review", "principal_review", "office_review"
+    ):
+        raise HTTPException(409, "Draft previews are only available during review")
+
+    content = render_pdf("PREVIEW", request_id=request_id, preview=True)
+    return Response(
+        content=content,
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": 'inline; filename="certificate-preview.pdf"',
+            "Cache-Control": "no-store",
+        },
+    )
+
 @app.post("/api/executive/decision")
 def decision(payload: DecisionIn, user=Depends(current_user)):
-    require(user,"hod","principal"); r=one("SELECT * FROM requests WHERE id=?",(payload.request_id,))
-    if not r: raise HTTPException(404,"Request not found")
+    require(user, "hod", "principal", "office")
+    r = one("SELECT * FROM requests WHERE id=?", (payload.request_id,))
+    if not r:
+        raise HTTPException(404, "Request not found")
     if user["role"] == "hod" and not hod_can_access_request(user, r):
         raise HTTPException(403, "You are not authorized to act on this request")
+    review_status = {
+        "hod": "hod_review",
+        "principal": "principal_review",
+        "office": "office_review",
+    }[user["role"]]
+    allowed_type = {
+        "hod": r["cert_type"] in ("bonafide", "internship"),
+        "principal": r["cert_type"] == "bonafide",
+        "office": r["cert_type"] == "internship",
+    }[user["role"]]
+    if not allowed_type:
+        raise HTTPException(403, "This authority cannot process that certificate type")
     if payload.action=="reject":
-        if (user["role"]=="hod" and r["status"]!="hod_review") or (user["role"]=="principal" and r["status"]!="principal_review"):
+        if r["status"] != review_status:
             raise HTTPException(409,"That decision is not valid for this request state")
         if not payload.reason or len(payload.reason.strip())<3: raise HTTPException(422,"A concise rejection reason is required")
         new="rejected"
         if user["role"]=="hod":
             update="status=?,rejection_reason=?,hod_id=?,updated_at=?"
             values=(new,payload.reason.strip(),user["id"],iso(),r["id"])
-        else:
+        elif user["role"] == "principal":
             update="status=?,rejection_reason=?,principal_id=?,updated_at=?"
             values=(new,payload.reason.strip(),user["id"],iso(),r["id"])
-    elif user["role"] == "hod" and payload.action == "accept" and r["status"] == "hod_review":
-        new = "principal_review"
+        else:
+            update="status=?,rejection_reason=?,office_id=?,updated_at=?"
+            values=(new,payload.reason.strip(),user["id"],iso(),r["id"])
+    elif user["role"] == "hod" and payload.action in ("accept", "forward") and r["status"] == "hod_review":
+        new = "principal_review" if r["cert_type"] == "bonafide" else "office_review"
         update = "status=?,hod_id=?,updated_at=?"
         values = (new, user["id"], iso(), r["id"])
-    elif user["role"] == "hod" and payload.action == "forward" and r["status"] == "hod_review":
-        new = "principal_review"
-        update = "status=?,hod_id=?,updated_at=?"
+    elif user["role"] in ("principal", "office") and payload.action=="final_approve" and r["status"]==review_status:
+        new = "approved"
+        reviewer_column = "principal_id" if user["role"] == "principal" else "office_id"
+        update = f"status=?,{reviewer_column}=?,updated_at=?"
         values = (new, user["id"], iso(), r["id"])
-    elif user["role"]=="principal" and payload.action=="final_approve" and r["status"]=="principal_review":
-        new="approved"; update="status=?,principal_id=?,updated_at=?"; values=(new,user["id"],iso(),r["id"])
     elif user["role"] == "principal" and payload.action == "revoke" and r["status"] == "approved":
         with conn() as db:
             db.execute(
@@ -914,23 +1041,28 @@ CertiFlow - RNS Institute of Technology
             (r["id"],)
         )
 
-    if new == "principal_review":
-        principal = one(
-            "SELECT * FROM users WHERE role='principal' LIMIT 1"
+    if new in ("principal_review", "office_review"):
+        authority_role = (
+            "principal" if new == "principal_review" else "office"
+        )
+        authority = one(
+            "SELECT * FROM users WHERE role=? ORDER BY id LIMIT 1",
+            (authority_role,),
         )
 
-        if principal:
+        if authority:
             send_notification_email(
-                notification_email_for(principal),
+                notification_email_for(authority),
                 "CertiFlow: Request Awaiting Your Approval",
                 f"""
-    Hello {principal['full_name']},
+    Hello {authority['full_name']},
 
     A certificate request has been forwarded by the HOD.
 
     Request ID: {r['id']}
     Student: {student['full_name']}
     USN: {student['login_id']}
+    Certificate: {r['cert_type'].title()}
 
     Please log in to CertiFlow for final review.
 
@@ -1002,13 +1134,25 @@ def issue_certificate(request_id, signer):
         )
 
 
-def render_pdf(cert_id):
-    cert = one("SELECT * FROM certificates WHERE cert_id=?", (cert_id,))
-    r = one("SELECT * FROM requests WHERE id=?", (cert["request_id"],))
+def render_pdf(cert_id, request_id=None, preview=False):
+    if preview:
+        r = one("SELECT * FROM requests WHERE id=?", (request_id,))
+        if not r:
+            raise HTTPException(404, "Request not found")
+        cert = {
+            "cert_id": "PREVIEW",
+            "issued_at": iso(),
+            "signed_by": "Pending approval",
+            "sha256_hash": None,
+        }
+        output = io.BytesIO()
+    else:
+        cert = one("SELECT * FROM certificates WHERE cert_id=?", (cert_id,))
+        r = one("SELECT * FROM requests WHERE id=?", (cert["request_id"],))
+        output = str(CERT_DIR / f"{cert_id}.pdf")
     student = one("SELECT * FROM users WHERE id=?", (r["student_id"],))
 
-    path = CERT_DIR / f"{cert_id}.pdf"
-    c = canvas.Canvas(str(path), pagesize=A4)
+    c = canvas.Canvas(output, pagesize=A4)
     w, h = A4
 
     from reportlab.platypus import Paragraph
@@ -1037,10 +1181,14 @@ def render_pdf(cert_id):
 
     # Reference and date
     c.setFont("Times-Roman", 11)
-    c.drawString(13*mm, h-56*mm, f"Ref: {cert_id}")
+    c.drawString(
+        13*mm,
+        h-56*mm,
+        "Ref: DRAFT - NOT ISSUED" if preview else f"Ref: {cert_id}",
+    )
     c.drawRightString(
         w-13*mm, h-56*mm,
-        f"Date: {cert['issued_at'][:10]}"
+        "Date: At issuance" if preview else f"Date: {cert['issued_at'][:10]}"
     )
 
     # Certificate heading
@@ -1130,10 +1278,13 @@ def render_pdf(cert_id):
         """
         SELECT h.full_name AS hod_name, h.designation AS hod_designation,
                p.full_name AS principal_name,
-               p.designation AS principal_designation
+               p.designation AS principal_designation,
+               o.full_name AS office_name,
+               o.designation AS office_designation
         FROM requests r
         LEFT JOIN users h ON h.id=r.hod_id
         LEFT JOIN users p ON p.id=r.principal_id
+        LEFT JOIN users o ON o.id=r.office_id
         WHERE r.id=?
         """,
         (r["id"],),
@@ -1156,8 +1307,16 @@ def render_pdf(cert_id):
     )
     hod_name = approval.get("hod_name") or "Not recorded"
     hod_title = approval.get("hod_designation") or "HOD approval"
-    principal_name = approval.get("principal_name") or cert["signed_by"] or "Principal"
-    principal_title = approval.get("principal_designation") or "Principal Approval"
+    final_authority = (
+        ("office_name", "office_designation", "Certificate Office")
+        if r["cert_type"] == "internship"
+        else ("principal_name", "principal_designation", "Principal")
+    )
+    final_name = (
+        approval.get(final_authority[0])
+        or ("Pending approval" if preview else cert["signed_by"] or final_authority[2])
+    )
+    final_title = approval.get(final_authority[1]) or final_authority[2]
 
     c.setFont("Times-Roman", 10)
     c.line(24*mm, 57*mm, 80*mm, 57*mm)
@@ -1172,44 +1331,61 @@ def render_pdf(cert_id):
 
     c.setFont("Times-Roman", 10)
     c.line(w-80*mm, 57*mm, w-24*mm, 57*mm)
-    c.drawCentredString(w-52*mm, 49*mm, principal_name)
-    c.drawCentredString(w-52*mm, 42*mm, principal_title)
+    c.drawCentredString(w-52*mm, 49*mm, final_name)
+    c.drawCentredString(w-52*mm, 42*mm, final_title)
     c.setFont("Times-Roman", 8)
+    approved_date = (
+        principal_approval["created_at"][:10]
+        if principal_approval
+        else "Pending approval" if preview else cert["issued_at"][:10]
+    )
     c.drawCentredString(
         w-52*mm,
         35*mm,
-        f"Approved: {principal_approval['created_at'][:10] if principal_approval else cert['issued_at'][:10]}",
+        f"Approved: {approved_date}",
     )
 
-    # QR verification
-    verify_url = f"{public_base_url()}/verify/{cert_id}"
+    if preview:
+        c.setLineWidth(0.8)
+        c.rect(13*mm, 24*mm, 19*mm, 19*mm)
+        c.setFont("Times-Roman", 8)
+        c.drawString(36*mm, 36*mm, "QR generated on issuance")
+        c.drawString(36*mm, 29*mm, "Integrity hash generated on issuance")
+        c.saveState()
+        c.setFillColor(colors.Color(0.75, 0.12, 0.12, alpha=0.16))
+        c.setFont("Helvetica-Bold", 28)
+        c.translate(w/2, h/2)
+        c.rotate(32)
+        c.drawCentredString(0, 0, "PREVIEW - NOT ISSUED")
+        c.restoreState()
+    else:
+        verify_url = f"{public_base_url()}/verify/{cert_id}"
+        qr = qrcode.make(verify_url)
+        buffer = io.BytesIO()
+        qr.save(buffer, format="PNG")
+        buffer.seek(0)
 
-    qr = qrcode.make(verify_url)
-    buffer = io.BytesIO()
-    qr.save(buffer, format="PNG")
-    buffer.seek(0)
+        c.drawImage(
+            ImageReader(buffer),
+            13*mm, 24*mm,
+            19*mm, 19*mm
+        )
 
-    c.drawImage(
-        ImageReader(buffer),
-        13*mm, 24*mm,
-        19*mm, 19*mm
-    )
-
-    c.setFont("Times-Roman", 8)
-    c.drawString(36*mm, 36*mm, "Scan to verify certificate")
-    c.drawString(
-        36*mm, 29*mm,
-        f"SHA-256: {cert['sha256_hash'][:20]}..."
-    )
-
+        c.setFont("Times-Roman", 8)
+        c.drawString(36*mm, 36*mm, "Scan to verify certificate")
+        c.drawString(
+            36*mm, 29*mm,
+            f"SHA-256: {cert['sha256_hash'][:20]}..."
+        )
     c.save()
+    return output.getvalue() if preview else None
 
 
 @app.get("/api/certificates/{cert_id}/download")
 def download(cert_id: str, user=Depends(current_user)):
     cert=one("SELECT * FROM certificates WHERE cert_id=?",(cert_id,))
     if not cert: raise HTTPException(404,"Certificate not found")
-    require(user,"student","hod","principal")
+    require(user, "student", "hod", "principal", "office")
     request_record = one(
         "SELECT * FROM requests WHERE id=?",
         (cert["request_id"],),

@@ -99,6 +99,45 @@ class SharedWorkflowTests(unittest.TestCase):
             [email for _, _, email in accounts],
         )
 
+    def test_otp_identifies_office_role_from_assigned_account(self):
+        started = self.client_one.post(
+            "/api/auth/request-otp",
+            json={
+                "login_id": "OFFICE-001",
+                "email": "office@college.edu",
+            },
+        )
+        self.assertEqual(started.status_code, 200, started.text)
+        verified = self.client_one.post(
+            "/api/auth/verify-otp",
+            json={
+                "login_id": "OFFICE-001",
+                "code": started.json()["dev_otp"],
+            },
+        )
+        self.assertEqual(verified.status_code, 200, verified.text)
+        self.assertEqual(verified.json()["user"]["role"], "office")
+
+    def test_request_requires_a_unique_hod_for_the_student_department(self):
+        student_token = self.login(
+            self.client_one,
+            "student",
+            "1RV22CS041",
+            "aarav.shah@college.edu",
+        )
+        with main.conn() as db:
+            db.execute(
+                "UPDATE users SET department=? WHERE login_id=?",
+                ("Data Science", "1RV22CS041"),
+            )
+        response = self.client_one.post(
+            "/api/requests",
+            headers={"Authorization": f"Bearer {student_token}"},
+            json={"cert_type": "bonafide", "purpose": "Scholarship"},
+        )
+        self.assertEqual(response.status_code, 409, response.text)
+        self.assertIn("unique HOD", response.json()["detail"])
+
     def test_otp_smtp_auth_error_explains_required_gmail_app_password(self):
         smtp_patch = patch.object(main.smtplib, "SMTP_SSL")
 
@@ -139,6 +178,51 @@ class SharedWorkflowTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 503)
         self.assertIn("port 465", raised.exception.detail)
 
+    def test_reviewers_can_preview_draft_without_issuing_certificate(self):
+        student_token = self.login(
+            self.client_one,
+            "student",
+            "1RV22CS041",
+            "aarav.shah@college.edu",
+        )
+        hod_token = self.login(
+            self.client_two,
+            "executive",
+            "HOD-CS-101",
+            "n.rao@college.edu",
+        )
+        student_headers = {"Authorization": f"Bearer {student_token}"}
+        hod_headers = {"Authorization": f"Bearer {hod_token}"}
+        created = self.client_one.post(
+            "/api/requests",
+            headers=student_headers,
+            json={"cert_type": "bonafide", "purpose": "Scholarship"},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        request_id = created.json()["request_id"]
+
+        preview = self.client_two.get(
+            f"/api/requests/{request_id}/preview",
+            headers=hod_headers,
+        )
+
+        self.assertEqual(preview.status_code, 200, preview.text)
+        self.assertEqual(preview.headers["content-type"], "application/pdf")
+        self.assertTrue(preview.content.startswith(b"%PDF-"))
+        self.assertIsNone(
+            main.one("SELECT cert_id FROM certificates WHERE request_id=?", (request_id,))
+        )
+        self.assertEqual(
+            main.one("SELECT status FROM requests WHERE id=?", (request_id,))["status"],
+            "hod_review",
+        )
+        self.assertFalse((main.CERT_DIR / "PREVIEW.pdf").exists())
+        denied = self.client_one.get(
+            f"/api/requests/{request_id}/preview",
+            headers=student_headers,
+        )
+        self.assertEqual(denied.status_code, 403)
+
     def test_two_clients_complete_email_workflow_and_share_requests(self):
         student_token = self.login(
             self.client_one,
@@ -165,10 +249,10 @@ class SharedWorkflowTests(unittest.TestCase):
 
         page = self.client_two.get("/")
         self.assertEqual(page.status_code, 200)
-        self.assertIn("app.js?v=7", page.text)
-        script = self.client_two.get("/app.js?v=7")
+        self.assertIn("app.js?v=9", page.text)
+        script = self.client_two.get("/app.js?v=8")
         self.assertEqual(script.status_code, 200)
-        self.assertIn("}, 2000);", script.text)
+        self.assertIn("}, 30000);", script.text)
 
         with patch.object(main.qrcode, "make", wraps=main.qrcode.make) as qr_make:
             created = self.client_one.post(
@@ -304,6 +388,14 @@ class SharedWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(accepted.status_code, 200, accepted.text)
         accepted_id = accepted.json()["request_id"]
+        principal_cannot_preview_before_forward = self.client_two.get(
+            f"/api/requests/{accepted_id}/preview",
+            headers=principal_headers,
+        )
+        self.assertEqual(
+            principal_cannot_preview_before_forward.status_code,
+            403,
+        )
 
         decision = self.client_two.post(
             "/api/executive/decision",
@@ -449,6 +541,158 @@ class SharedWorkflowTests(unittest.TestCase):
         self.assertTrue(student_items[rejected_id]["timeline"][1]["complete"])
         self.assertFalse(student_items[rejected_id]["timeline"][2]["complete"])
 
+    def test_internship_routes_to_office_and_office_issues_certificate(self):
+        student_token = self.login(
+            self.client_one,
+            "student",
+            "1RV22CS041",
+            "aarav.shah@college.edu",
+        )
+        hod_token = self.login(
+            self.client_two,
+            "executive",
+            "HOD-CS-101",
+            "n.rao@college.edu",
+        )
+        principal_token = self.login(
+            self.client_two,
+            "executive",
+            "PRINCIPAL-001",
+            "principal@college.edu",
+        )
+        office_token = self.login(
+            self.client_two,
+            "executive",
+            "OFFICE-001",
+            "office@college.edu",
+        )
+        student_headers = {"Authorization": f"Bearer {student_token}"}
+        hod_headers = {"Authorization": f"Bearer {hod_token}"}
+        principal_headers = {"Authorization": f"Bearer {principal_token}"}
+        office_headers = {"Authorization": f"Bearer {office_token}"}
+        created = self.client_one.post(
+            "/api/requests",
+            headers=student_headers,
+            json={
+                "cert_type": "internship",
+                "purpose": "Submit to internship organisation",
+                "company_name": "Example Labs",
+                "domain_role": "Software Intern",
+                "start_date": "2026-06-01",
+                "end_date": "2026-08-31",
+                "reason": "The organisation requires institutional permission.",
+            },
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        request_id = created.json()["request_id"]
+
+        forwarded = self.client_two.post(
+            "/api/executive/decision",
+            headers=hod_headers,
+            json={"request_id": request_id, "action": "accept"},
+        )
+        self.assertEqual(forwarded.status_code, 200, forwarded.text)
+        self.assertEqual(forwarded.json()["status"], "office_review")
+
+        principal_queue = self.client_two.get(
+            "/api/executive/queue",
+            headers=principal_headers,
+        )
+        office_queue = self.client_two.get(
+            "/api/executive/queue",
+            headers=office_headers,
+        )
+        self.assertEqual(principal_queue.status_code, 200)
+        self.assertEqual(principal_queue.json()["items"], [])
+        self.assertEqual(
+            [request["id"] for request in office_queue.json()["items"]],
+            [request_id],
+        )
+
+        draft = self.client_two.get(
+            f"/api/requests/{request_id}/preview",
+            headers=office_headers,
+        )
+        self.assertEqual(draft.status_code, 200, draft.text)
+        self.assertEqual(draft.headers["content-type"], "application/pdf")
+        unauthorized_draft = self.client_two.get(
+            f"/api/requests/{request_id}/preview",
+            headers=principal_headers,
+        )
+        self.assertEqual(unauthorized_draft.status_code, 403)
+        unauthorized_decision = self.client_two.post(
+            "/api/executive/decision",
+            headers=principal_headers,
+            json={"request_id": request_id, "action": "final_approve"},
+        )
+        self.assertEqual(unauthorized_decision.status_code, 403)
+
+        issued = self.client_two.post(
+            "/api/executive/decision",
+            headers=office_headers,
+            json={"request_id": request_id, "action": "final_approve"},
+        )
+        self.assertEqual(issued.status_code, 200, issued.text)
+        request = main.one(
+            "SELECT r.*, c.cert_id, c.signed_by FROM requests r "
+            "JOIN certificates c ON c.request_id=r.id WHERE r.id=?",
+            (request_id,),
+        )
+        self.assertEqual(request["status"], "approved")
+        self.assertIsNotNone(request["office_id"])
+        self.assertEqual(request["signed_by"], "CertiFlow Office")
+
+        rejected_request = self.client_one.post(
+            "/api/requests",
+            headers=student_headers,
+            json={
+                "cert_type": "internship",
+                "purpose": "Submit to internship organisation",
+                "company_name": "Example Labs",
+                "domain_role": "Software Intern",
+                "start_date": "2026-06-01",
+                "end_date": "2026-08-31",
+                "reason": "The organisation requires institutional permission.",
+            },
+        )
+        self.assertEqual(rejected_request.status_code, 200, rejected_request.text)
+        rejected_id = rejected_request.json()["request_id"]
+        forwarded_rejection = self.client_two.post(
+            "/api/executive/decision",
+            headers=hod_headers,
+            json={"request_id": rejected_id, "action": "forward"},
+        )
+        self.assertEqual(forwarded_rejection.status_code, 200)
+        rejection = self.client_two.post(
+            "/api/executive/decision",
+            headers=office_headers,
+            json={
+                "request_id": rejected_id,
+                "action": "reject",
+                "reason": "Internship dates require correction.",
+            },
+        )
+        self.assertEqual(rejection.status_code, 200, rejection.text)
+
+        completed = self.client_two.get(
+            "/api/executive/queue?status=completed",
+            headers=office_headers,
+        )
+        completed_items = {
+            item["id"]: item for item in completed.json()["items"]
+        }
+        self.assertEqual(set(completed_items), {request_id, rejected_id})
+        self.assertEqual(
+            completed_items[rejected_id]["rejection_reason"],
+            "Internship dates require correction.",
+        )
+        certificate_pdf = self.client_two.get(
+            f"/api/certificates/{request['cert_id']}/download",
+            headers=office_headers,
+        )
+        self.assertEqual(certificate_pdf.status_code, 200)
+        self.assertEqual(certificate_pdf.headers["content-type"], "application/pdf")
+
     def test_request_details_include_reason_notes_and_private_documents(self):
         student_token = self.login(
             self.client_one,
@@ -567,7 +811,12 @@ class SharedWorkflowTests(unittest.TestCase):
             finally:
                 db.close()
             self.assertTrue(
-                {"mobile_number", "reason", "additional_info"}.issubset(columns)
+                {
+                    "mobile_number",
+                    "reason",
+                    "additional_info",
+                    "office_id",
+                }.issubset(columns)
             )
         finally:
             main.DB = original_db
