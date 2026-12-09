@@ -1,0 +1,12 @@
+
+.vscode/
+.env
+.venv/
+__pycache__/
+*.py[cod]
+generated_certificates/
+data/*.sqlite3
+demo_certificate.pdf
+original_hash.txt
+test.py
+tests/__pycache__/

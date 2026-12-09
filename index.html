@@ -1,0 +1,181 @@
+<!doctype html>
+<html lang="en" data-type="software" data-motion="calm">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="page-type" content="software" />
+  <meta name="site-kind" content="software" />
+  <meta name="theme-color" content="#102C50" />
+  <title>Campus Ledger — Student Certificates</title>
+  <meta name="description" content="Request, approve, issue and verify institutional certificates." />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css?v=7" />
+</head>
+<body>
+  <dialog id="login-dialog" class="login-dialog"><div class="dialog-inner login-inner"><div class="login-brand"><span class="brand-mark">C</span><b>Campus Ledger</b></div><p class="eyebrow">Institution credential gateway</p><h2>Sign in to your<br><em>certificate desk.</em></h2><div class="login-role"><button class="login-role-button active" data-login-role="student">Student</button><button class="login-role-button" data-login-role="executive">College executive</button></div>
+<form id="otp-start-form">
+  <label id="login-id-label">
+    University seat number
+    <input
+      id="login-id"
+      placeholder="e.g. 1RV22CS041"
+      autocomplete="username"
+      required
+    >
+  </label>
+
+  <label id="login-email-label">
+    Email address
+    <input
+      id="login-email"
+      type="email"
+      placeholder="Enter an email you can access"
+      autocomplete="email"
+      required
+    >
+  </label>
+
+  <button class="primary" type="submit">
+    Send verification code <span>→</span>
+  </button>
+</form>
+<form id="otp-verify-form" class="hidden"><p class="otp-note">Code sent to <b id="otp-email-hint"></b><br><small id="dev-otp"></small></p><label>Six-digit verification code<input id="otp-code" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" placeholder="000000" required></label><button class="primary" type="submit">Verify and continue <span>→</span></button><button class="text-action" id="restart-login" type="button">Use different credentials</button>
+</form>
+<p class="login-error hidden" id="login-error"></p>
+</div>
+</dialog>
+  <a class="skip" href="#main">Skip to content</a>
+  <div class="app-shell" data-enter>
+    <aside class="sidebar" aria-label="Primary navigation">
+      <a class="brand" href="/" aria-label="Campus Ledger home"><span class="brand-mark">C</span><span>Campus<br>Ledger</span></a>
+      <nav class="nav" id="student-nav" aria-label="Student navigation">
+        <a class="active" href="#overview"><span>01</span>Overview</a>
+        <a href="#new-request"><span>02</span>New request</a>
+        <a href="#certificates"><span>03</span>My certificates</a>
+      </nav>
+      <nav class="nav hidden" id="executive-nav" aria-label="Executive navigation">
+        <a class="active" href="#overview"><span>01</span>Queue</a>
+        <a href="#pending"><span>02</span>Pending review</a>
+        <a href="#issued"><span>03</span>Request history</a>
+      </nav>
+      <div class="role-switch" role="tablist" aria-label="Portal view">
+        <button class="role active" data-role="student" role="tab" aria-selected="true">Student</button>
+        <button class="role" data-role="executive" role="tab" aria-selected="false">Executive</button>
+      </div>
+      <div class="sidebar-foot"><span class="presence"></span>Secure institution network<br><small>Academic year 2026–27</small></div>
+    </aside>
+
+    <main id="main">
+      <header class="topbar">
+        <div class="crumb"><span class="dot-grid">⠿</span><span id="context-label">Student desk</span><span>/</span><strong id="context-detail">Overview</strong></div>
+        <div class="profile"><button class="icon-button" aria-label="View notifications"><span class="notification"></span><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg></button><div class="avatar">AS</div><div><b>Aarav Shah</b><span>BE · Computer Science</span></div><svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg><button class="logout-button" id="logout-button" aria-label="Sign out"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/></svg>Sign out</button></div>
+      </header>
+
+      <section class="intro" id="overview">
+        <div><p class="eyebrow">Certificate workspace <i></i> <span id="date-line">Saturday, 22 November</span></p><h1 id="page-title">Your documents,<br><em>on their way.</em></h1></div>
+        <div class="intro-side"><p id="intro-copy">Request official letters without visiting an administrative counter.</p><button class="primary" id="request-trigger">Request a certificate <span>→</span></button></div>
+      </section>
+
+      <section class="student-view" id="student-view">
+        <div class="dashboard-grid">
+          <article class="feature-card" id="new-request">
+            <div class="card-head"><span class="mono">NEW REQUEST</span><span class="number">01</span></div>
+            <h2>What do you need<br>issued today?</h2>
+            <div class="request-types">
+              <button class="type-card selected" data-type="bonafide"><span class="type-icon">⌁</span><span><b>Bonafide Certificate</b><small>For bank, scholarship, visa or travel</small></span><span class="radio"></span></button>
+              <button class="type-card" data-type="internship"><span class="type-icon">↗</span><span><b>Internship Permission</b><small>For company placements and training</small></span><span class="radio"></span></button>
+            </div>
+            <button class="text-action" id="start-request">Start request <span>→</span></button>
+          </article>
+
+          <article class="status-card">
+            <div class="card-head"><span class="mono">LATEST REQUEST</span><span class="chip amber" id="latest-request-status">In review</span></div>
+            <h2 id="latest-request-title">Bonafide Certificate</h2>
+            <p class="request-id" id="latest-request-id">REQ-26-1148 · Submitted 18 Nov</p>
+            <div class="timeline" id="latest-request-timeline" aria-label="Request progress">
+              <div class="step done"><span>✓</span><div><b>Submitted</b><small>18 Nov · 10:24</small></div></div>
+              <div class="step current"><span></span><div><b>HOD review</b><small>With Prof. N. Rao</small></div></div>
+              <div class="step"><span></span><div><b>Principal review</b><small>Waiting for HOD</small></div></div>
+              <div class="step"><span></span><div><b>Issued</b><small>PDF and QR verification</small></div></div>
+            </div>
+            <button class="text-action details-button">View request details <span>→</span></button>
+          </article>
+        </div>
+
+        <section class="records" id="certificates"><div class="section-head"><div><p class="eyebrow">Document register</p><h2>Recent requests</h2></div><button class="filter-button">All requests <span>⌄</span></button></div>
+          <div class="table-wrap"><table><thead><tr><th>Certificate</th><th>Request ID</th><th>Submitted</th><th>Status</th><th></th></tr></thead><tbody>
+            <tbody id="requests-table-body">
+            <tr>
+            <td colspan="5">Loading your requests...</td>
+          </tr>
+        </tbody>
+          </tbody></table></div>
+        </section>
+      </section>
+
+      <section class="executive-view hidden" id="executive-view">
+        <div class="metrics">
+          <button class="metric active" data-filter="pending" data-hod-filter="pending" data-principal-filter="pending" data-hod-label="Yet to accept" data-principal-label="Pending">
+            <span class="metric-num">0</span><span class="metric-label">Yet to accept</span><i></i>
+          </button>
+          <button class="metric" data-filter="accepted" data-hod-filter="accepted" data-principal-filter="total" data-hod-label="Accepted / forwarded" data-principal-label="Received">
+            <span class="metric-num">0</span><span class="metric-label">Accepted / forwarded</span><i></i>
+          </button>
+          <button class="metric" data-filter="total" data-hod-filter="total" data-principal-filter="approved" data-hod-label="Total requests" data-principal-label="Approved">
+            <span class="metric-num">0</span><span class="metric-label">Total requests</span><i></i>
+          </button>
+          <button class="metric principal-metric" data-filter="rejected" data-principal-filter="rejected" data-principal-label="Rejected">
+            <span class="metric-num">0</span><span class="metric-label">Rejected</span><i></i>
+          </button>
+        </div>
+        <div class="queue-layout"><section class="approval-queue" id="pending"><div class="section-head"><div><p class="eyebrow">Department queue</p><h2 id="queue-title">Requests awaiting review</h2></div><button class="filter-button">This week <span>⌄</span></button></div>
+          <div class="queue-list" id="queue-list"></div></section>
+          <aside class="inspection" id="inspection"><div class="inspect-empty"><span>↙</span><h3>Choose a request</h3><p>Student details and approval actions appear here.</p></div></aside>
+        </div>
+      </section>
+
+      <footer><span>Campus Ledger · Certificate services</span><span>Protected by institution authentication</span></footer>
+    </main>
+  </div>
+
+  <dialog id="request-dialog">
+    <div class="dialog-inner">
+      <button class="close" data-close aria-label="Close">×</button>
+      <p class="eyebrow">New certificate request</p>
+      <h2 id="dialog-title">Bonafide Certificate</h2>
+      <p class="dialog-copy" id="dialog-copy">Your identity is attached from your institutional profile.</p>
+      <form id="request-form">
+        <div class="form-grid">
+          <label>Student name<input id="request-student-name" readonly></label>
+          <label>USN<input id="request-student-usn" readonly></label>
+          <label>Registered email<input id="request-student-email" readonly></label>
+          <label>Mobile number<input id="request-mobile" type="tel" maxlength="40" placeholder="Enter mobile number" required></label>
+        </div>
+        <div id="dynamic-fields"></div>
+        <label class="request-textarea">Reason for requesting the certificate
+          <textarea id="request-reason" maxlength="1000" rows="3" required placeholder="Explain why you need this document."></textarea>
+        </label>
+        <label class="request-textarea">Additional information (optional)
+          <textarea id="request-additional-info" maxlength="3000" rows="3" placeholder="Add context that will help the reviewers."></textarea>
+        </label>
+        <label class="request-textarea">Supporting documents (optional)
+          <input id="request-documents" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" multiple>
+          <small>Up to 5 PDF, PNG or JPEG files, 10 MB each.</small>
+        </label>
+        <button class="primary submit-request" type="submit">Send request <span>→</span></button>
+      </form>
+    </div>
+  </dialog>
+  <dialog id="student-request-dialog">
+    <div class="dialog-inner">
+      <button class="close" data-close aria-label="Close">×</button>
+      <div id="student-request-content"></div>
+    </div>
+  </dialog>
+  <dialog id="verify-dialog"><div class="dialog-inner verify-result"><button class="close" data-close aria-label="Close">×</button><div class="verified-mark">✓</div><p class="eyebrow">Public verification</p><h2>Certificate is genuine</h2><p>Certificate <b>BON-2026-18472</b> was issued to A. Shah and remains valid in the institution record.</p><div class="hash mono">SHA-256 · 84d9…fa21</div></div></dialog>
+  <div class="toast" id="toast" role="status">Request sent to the department queue <span>✓</span></div>
+  <script src="app.js?v=7"></script>
+</body>
+</html>
