@@ -190,6 +190,18 @@ class SharedWorkflowTests(unittest.TestCase):
         self.assertEqual(verified.json()["user"]["role"], "student")
 
     def test_csv_roster_accounts_can_login_and_route_student_requests(self):
+        with patch.dict(
+            "os.environ",
+            {"CERTIFLOW_STUDENTS_CSV": "/etc/secrets/students.csv"},
+        ):
+            self.assertEqual(
+                main.roster_path_from_env(
+                    "CERTIFLOW_STUDENTS_CSV",
+                    Path("students.csv"),
+                ),
+                Path("/etc/secrets/students.csv"),
+            )
+
         students = Path(self.temp_dir.name) / "roster-students.csv"
         reviewers = Path(self.temp_dir.name) / "roster-reviewers.csv"
         with students.open("w", newline="", encoding="utf-8") as file:

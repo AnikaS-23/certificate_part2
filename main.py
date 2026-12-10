@@ -342,14 +342,32 @@ def provision_configured_student():
         )
 
 
-STUDENT_ROSTER = ROOT / "students.csv"
-REVIEWER_ROSTER = ROOT / "reviewers.csv"
+def roster_path_from_env(variable, default_path):
+    configured_path = os.getenv(variable, "").strip()
+    return Path(configured_path).expanduser() if configured_path else default_path
 
-if STUDENT_ROSTER.exists() != REVIEWER_ROSTER.exists():
+
+STUDENT_ROSTER = roster_path_from_env(
+    "CERTIFLOW_STUDENTS_CSV",
+    ROOT / "students.csv",
+)
+REVIEWER_ROSTER = roster_path_from_env(
+    "CERTIFLOW_REVIEWERS_CSV",
+    ROOT / "reviewers.csv",
+)
+
+for variable, roster_path in (
+    ("CERTIFLOW_STUDENTS_CSV", STUDENT_ROSTER),
+    ("CERTIFLOW_REVIEWERS_CSV", REVIEWER_ROSTER),
+):
+    if os.getenv(variable, "").strip() and not roster_path.is_file():
+        raise RuntimeError(f"{variable} points to a missing roster file")
+
+if STUDENT_ROSTER.is_file() != REVIEWER_ROSTER.is_file():
     raise RuntimeError(
         "Both students.csv and reviewers.csv must be present to import the roster"
     )
-if STUDENT_ROSTER.exists():
+if STUDENT_ROSTER.is_file():
     imported_roster = import_roster(STUDENT_ROSTER, REVIEWER_ROSTER, DB)
     logger.info(
         "Imported %s student and %s reviewer accounts from CSV",

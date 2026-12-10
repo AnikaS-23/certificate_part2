@@ -72,6 +72,12 @@ instead of partially changing accounts. In demo mode, sign-in displays the
 verification code; with demo mode disabled, each account receives an OTP at
 its registered email address.
 
+For Render, upload the two private CSVs as Secret Files named `students.csv`
+and `reviewers.csv`, then set `CERTIFLOW_STUDENTS_CSV=/etc/secrets/students.csv`
+and `CERTIFLOW_REVIEWERS_CSV=/etc/secrets/reviewers.csv` in the service's
+environment. Save and deploy the changes; the backend imports both files at
+startup without adding personal data to Git.
+
 The database is updated by USN; a USN already assigned to a staff role is
 refused, and an email already assigned to a different account is rejected.
 Keep the CSV outside source control, and import the verified roster into each
