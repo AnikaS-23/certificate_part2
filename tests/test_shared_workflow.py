@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 
 import main
 from scripts.import_students import import_students
+from scripts.import_roster import import_roster
 
 
 class SharedWorkflowTests(unittest.TestCase):
@@ -187,6 +188,117 @@ class SharedWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(verified.status_code, 200, verified.text)
         self.assertEqual(verified.json()["user"]["role"], "student")
+
+    def test_csv_roster_accounts_can_login_and_route_student_requests(self):
+        students = Path(self.temp_dir.name) / "roster-students.csv"
+        reviewers = Path(self.temp_dir.name) / "roster-reviewers.csv"
+        with students.open("w", newline="", encoding="utf-8") as file:
+            writer = csv.DictWriter(
+                file,
+                fieldnames=["login_id", "full_name", "email", "department", "programme"],
+            )
+            writer.writeheader()
+            writer.writerow(
+                {
+                    "login_id": "1RN25CD026",
+                    "full_name": "Anika Sharma",
+                    "email": "anika@example.edu",
+                    "department": "CSE (Data Science)",
+                    "programme": "CSE (Data Science)",
+                }
+            )
+        with reviewers.open("w", newline="", encoding="utf-8") as file:
+            writer = csv.DictWriter(
+                file,
+                fieldnames=[
+                    "login_id",
+                    "full_name",
+                    "email",
+                    "department",
+                    "role",
+                    "designation",
+                ],
+            )
+            writer.writeheader()
+            writer.writerows(
+                [
+                    {
+                        "login_id": "HOD-DS-001",
+                        "full_name": "Demo HOD DS",
+                        "email": "hod@example.edu",
+                        "department": "CSE (Data Science)",
+                        "role": "hod",
+                        "designation": "Head of Department",
+                    },
+                    {
+                        "login_id": "PRINCIPAL-001",
+                        "full_name": "Dr. Kavita Menon",
+                        "email": "principal@example.edu",
+                        "role": "principal",
+                        "designation": "Principal",
+                    },
+                    {
+                        "login_id": "OFFICE-001",
+                        "full_name": "CertiFlow Office",
+                        "email": "office@example.edu",
+                        "role": "office",
+                        "designation": "Certificate Office",
+                    },
+                ]
+            )
+
+        self.assertEqual(
+            import_roster(students, reviewers, main.DB),
+            {"students": 1, "reviewers": 3},
+        )
+        for private_path in (
+            "/students.csv",
+            "/reviewers.csv",
+            "/data/certiflow.sqlite3",
+            "/.env",
+        ):
+            with self.subTest(path=private_path):
+                self.assertEqual(self.client_one.get(private_path).status_code, 404)
+
+        student_token = self.login(
+            self.client_one,
+            "student",
+            "1RN25CD026",
+            "anika@example.edu",
+        )
+        hod_token = self.login(
+            self.client_two,
+            "executive",
+            "HOD-DS-001",
+            "hod@example.edu",
+        )
+        principal_token = self.login(
+            self.client_two,
+            "executive",
+            "PRINCIPAL-001",
+            "principal@example.edu",
+        )
+        office_token = self.login(
+            self.client_two,
+            "executive",
+            "OFFICE-001",
+            "office@example.edu",
+        )
+
+        created = self.client_one.post(
+            "/api/requests",
+            headers={"Authorization": f"Bearer {student_token}"},
+            json={"cert_type": "bonafide", "purpose": "Scholarship"},
+        )
+        self.assertEqual(created.status_code, 200, created.text)
+        queue = self.client_two.get(
+            "/api/executive/queue",
+            headers={"Authorization": f"Bearer {hod_token}"},
+        )
+        self.assertEqual(queue.status_code, 200, queue.text)
+        self.assertEqual(queue.json()["items"][0]["id"], created.json()["request_id"])
+        self.assertTrue(principal_token)
+        self.assertTrue(office_token)
 
     def test_demo_login_is_limited_to_explicit_staff_demo_accounts(self):
         denied_student = self.client_one.post("/api/auth/demo-login?role=student")

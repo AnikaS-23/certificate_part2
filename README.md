@@ -58,6 +58,20 @@ To register student accounts, create a private UTF-8 CSV with the columns
 py scripts\import_students.py C:\private\students.csv
 ```
 
+Keep both roster files private and out of source control; place them beside
+`main.py` on the machine running the backend. When both `students.csv` and
+`reviewers.csv` are present, the backend imports or updates those accounts at
+startup. The student CSV uses
+`login_id,full_name,email,department,programme`; the reviewer CSV uses
+`login_id,full_name,email,department,role,designation`. Reviewer roles must be
+`hod`, `principal`, or `office`; leave department blank for Principal and
+Office accounts. IDs and email addresses must be unique across both files,
+and HOD department names must exactly match their students' department names.
+The import is atomic: invalid or conflicting roster data prevents startup
+instead of partially changing accounts. In demo mode, sign-in displays the
+verification code; with demo mode disabled, each account receives an OTP at
+its registered email address.
+
 The database is updated by USN; a USN already assigned to a staff role is
 refused, and an email already assigned to a different account is rejected.
 Keep the CSV outside source control, and import the verified roster into each

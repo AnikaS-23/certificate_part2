@@ -1,6 +1,8 @@
 
 .vscode/
 .env
+/students.csv
+/reviewers.csv
 .venv/
 __pycache__/
 *.py[cod]

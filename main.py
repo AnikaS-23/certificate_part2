@@ -21,6 +21,7 @@ from reportlab.lib.units import mm
 from reportlab.pdfgen import canvas
 from verification.integrity import calculate_pdf_hash
 from dotenv import load_dotenv
+from scripts.import_roster import import_roster
 
 load_dotenv()
 
@@ -191,6 +192,7 @@ def one(query, params=()):
     got = rows(query, params); return got[0] if got else None
 
 def bootstrap():
+
     with conn() as db:
         db.executescript("""
         CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY, role TEXT NOT NULL, login_id TEXT UNIQUE NOT NULL, dob TEXT NOT NULL, full_name TEXT NOT NULL, email TEXT NOT NULL, department TEXT, programme TEXT, semester TEXT, academic_year TEXT, designation TEXT, recipient_email TEXT, login_email TEXT);
@@ -261,6 +263,102 @@ def bootstrap():
                  "office@college.edu", "Certificate Office"),
             )
 bootstrap()
+
+def provision_configured_student():
+    """Create/update one student from private Render environment variables."""
+    login_id = os.getenv("CERTIFLOW_BOOTSTRAP_STUDENT_ID", "").strip().upper()
+    full_name = os.getenv("CERTIFLOW_BOOTSTRAP_STUDENT_NAME", "").strip()
+    email = os.getenv("CERTIFLOW_BOOTSTRAP_STUDENT_EMAIL", "").strip()
+    department = os.getenv("CERTIFLOW_BOOTSTRAP_STUDENT_DEPARTMENT", "").strip()
+    programme = os.getenv("CERTIFLOW_BOOTSTRAP_STUDENT_PROGRAMME", "").strip()
+
+    # Do nothing unless all required values are configured.
+    if not all((login_id, full_name, email, department)):
+        return
+
+    # Restore original example emails only for matching seeded demo accounts.
+    if os.getenv("CERTIFLOW_RESTORE_DEMO_EMAILS", "false").lower() == "true":
+        demo_accounts = {
+            "1RV22CS041": ("student", "Aarav Shah", "aarav.shah@college.edu"),
+            "HOD-CS-101": ("hod", "Prof. N. Rao", "n.rao@college.edu"),
+            "PRINCIPAL-001": (
+                "principal", "Dr. Kavita Menon", "principal@college.edu"
+            ),
+        }
+        with conn() as db:
+            for demo_id, (role, name, demo_email) in demo_accounts.items():
+                existing = db.execute(
+                    "SELECT role, full_name FROM users WHERE login_id=?",
+                    (demo_id,),
+                ).fetchone()
+                if not existing:
+                    continue
+                if existing["role"] != role or existing["full_name"] != name:
+                    raise RuntimeError(
+                        f"Refusing to change non-demo account {demo_id}"
+                    )
+                owner = db.execute(
+                    "SELECT login_id FROM users "
+                    "WHERE lower(email)=lower(?) AND login_id<>?",
+                    (demo_email, demo_id),
+                ).fetchone()
+                if owner:
+                    raise RuntimeError(
+                        f"Demo email is assigned to another account: {demo_id}"
+                    )
+                db.execute(
+                    "UPDATE users SET email=? WHERE login_id=?",
+                    (demo_email, demo_id),
+                )
+
+    with conn() as db:
+        existing = db.execute(
+            "SELECT role FROM users WHERE login_id=?", (login_id,)
+        ).fetchone()
+
+        if existing and existing["role"] != "student":
+            raise RuntimeError("Configured ID belongs to a non-student account")
+
+        owner = db.execute(
+            "SELECT login_id FROM users "
+            "WHERE lower(email)=lower(?) AND login_id<>?",
+            (email, login_id),
+        ).fetchone()
+        if owner:
+            raise RuntimeError("Configured email belongs to another account")
+
+        db.execute(
+            """
+            INSERT INTO users
+                (role, login_id, dob, full_name, email, department, programme)
+            VALUES ('student', ?, '', ?, ?, ?, ?)
+            ON CONFLICT(login_id) DO UPDATE SET
+                full_name=excluded.full_name,
+                email=excluded.email,
+                department=excluded.department,
+                programme=excluded.programme
+            """,
+            (login_id, full_name, email, department, programme or None),
+        )
+
+
+STUDENT_ROSTER = ROOT / "students.csv"
+REVIEWER_ROSTER = ROOT / "reviewers.csv"
+
+if STUDENT_ROSTER.exists() != REVIEWER_ROSTER.exists():
+    raise RuntimeError(
+        "Both students.csv and reviewers.csv must be present to import the roster"
+    )
+if STUDENT_ROSTER.exists():
+    imported_roster = import_roster(STUDENT_ROSTER, REVIEWER_ROSTER, DB)
+    logger.info(
+        "Imported %s student and %s reviewer accounts from CSV",
+        imported_roster["students"],
+        imported_roster["reviewers"],
+    )
+
+provision_configured_student()
+
 
 def notification_email_for(user):
     if TEST_MODE:
@@ -1550,4 +1648,18 @@ def public_verify_page(cert_id: str):
 @app.get("/api/health")
 def health(): return {"status":"ok","demo_mode":DEMO_MODE}
 
-app.mount("/", StaticFiles(directory=ROOT, html=True), name="frontend")
+class PrivateAwareStaticFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        private_paths = {
+            ".env",
+            "students.csv",
+            "reviewers.csv",
+            "data/certiflow.sqlite3",
+        }
+        normalized_path = Path(path.replace("\\", "/")).as_posix().casefold()
+        if normalized_path in private_paths:
+            return Response(status_code=404)
+        return await super().get_response(path, scope)
+
+
+app.mount("/", PrivateAwareStaticFiles(directory=ROOT, html=True), name="frontend")
